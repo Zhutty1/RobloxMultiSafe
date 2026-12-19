@@ -1,8 +1,9 @@
-
 """
 RobloxMultiSafe - Gerenciador leve e seguro para múltiplas instâncias do Roblox no Windows.
 
-Edição v1.6.0 BETA — Tema Gótico Preto & Branco:
+Edição v1.6.2 BETA — Tema Gótico Preto & Branco:
+- NOVO (1.6.2): botão "Fechar todos os Roblox" (encerra só os processos do Roblox Player).
+- NOVO (1.6.2): opção "Iniciar com o Windows" (abre já com o modo multi-instância ativado).
 - NOVO: atualização ONLINE sem precisar de arquivo .py nem de Python no PC.
   O app consulta a última release do seu repositório no GitHub, baixa o .exe novo,
   confere o hash SHA-256, guarda o antigo como "RobloxMultiSafe.exe.bak" e reabre sozinho.
@@ -63,7 +64,7 @@ ROBLOX_PROCESS = "RobloxPlayerBeta.exe"
 
 # ---- Atualização online (GitHub Releases) ----
 # Troque pelo seu repositório, no formato "usuario/repositorio" (precisa ser público).
-GITHUB_REPO = "SEU_USUARIO/SEU_REPOSITORIO"
+GITHUB_REPO = "Zhutty1/RobloxMultiSafe"
 ASSET_NAME = "RobloxMultiSafe.exe"  # nome do arquivo anexado em cada release
 ALLOWED_UPDATE_HOSTS = {
     "api.github.com",
@@ -145,6 +146,61 @@ def count_roblox_instances() -> int:
         return 0
     prefix = f'"{ROBLOX_PROCESS.lower()}"'
     return sum(1 for line in result.stdout.splitlines() if line.lower().startswith(prefix))
+
+
+AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+AUTOSTART_NAME = "RobloxMultiSafe"
+
+
+def autostart_supported() -> bool:
+    """Iniciar com o Windows só faz sentido no .exe compilado."""
+    return IS_WINDOWS and IS_FROZEN
+
+
+def is_autostart_enabled() -> bool:
+    if not autostart_supported():
+        return False
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY) as key:
+            value, _ = winreg.QueryValueEx(key, AUTOSTART_NAME)
+        return str(Path(sys.executable).resolve()).lower() in str(value).lower()
+    except OSError:
+        return False
+
+
+def set_autostart(enabled: bool) -> None:
+    """Liga/desliga a inicialização com o Windows (só na conta do usuário atual, sem admin)."""
+    import winreg
+
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        if enabled:
+            command = f'"{Path(sys.executable).resolve()}" --auto-enable'
+            winreg.SetValueEx(key, AUTOSTART_NAME, 0, winreg.REG_SZ, command)
+        else:
+            try:
+                winreg.DeleteValue(key, AUTOSTART_NAME)
+            except FileNotFoundError:
+                pass
+
+
+def close_all_roblox() -> bool:
+    """Encerra todos os processos do Roblox Player (usa o 'taskkill' do Windows)."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        result = subprocess.run(
+            ["taskkill", "/F", "/IM", ROBLOX_PROCESS],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=15,
+            creationflags=CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
 
 
 class UpdateError(Exception):
@@ -879,7 +935,7 @@ class MultiRobloxApp:
         self._stop_event = threading.Event()
 
         self.root.title(f"RobloxMultiSafe v{APP_VERSION} • {APP_CHANNEL}")
-        self.root.geometry("475x460")
+        self.root.geometry("475x505")
         self.root.resizable(False, False)
         self.root.configure(bg=self.BG)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -1035,6 +1091,45 @@ class MultiRobloxApp:
             command=self._on_toggle,
         )
         self.toggle_btn.pack(fill=tk.X, padx=18, pady=(4, 18))
+
+        tools = tk.Frame(self.root, bg=self.BG)
+        tools.pack(fill=tk.X, padx=24, pady=(0, 2))
+
+        self.autostart_var = tk.BooleanVar(value=is_autostart_enabled())
+        self.autostart_chk = tk.Checkbutton(
+            tools,
+            text="Iniciar com o Windows (já ativado)" if autostart_supported() else "Iniciar com o Windows (só no .exe)",
+            variable=self.autostart_var,
+            command=self._on_autostart_toggle,
+            font=("Segoe UI", 9),
+            fg=self.MUTED,
+            bg=self.BG,
+            activebackground=self.BG,
+            activeforeground=self.WHITE,
+            selectcolor=self.CARD,
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+            state=tk.NORMAL if autostart_supported() else tk.DISABLED,
+        )
+        self.autostart_chk.pack(side=tk.LEFT)
+
+        tk.Button(
+            tools,
+            text="Fechar todos os Roblox",
+            font=("Segoe UI", 8, "bold"),
+            fg=self.TEXT,
+            bg=self.DARK_BTN,
+            activebackground=self.DARK_BTN_HOVER,
+            activeforeground=self.WHITE,
+            relief=tk.FLAT,
+            highlightthickness=1,
+            highlightbackground=self.BORDER,
+            cursor="hand2",
+            padx=10,
+            pady=4,
+            command=self._on_close_all_roblox,
+        ).pack(side=tk.RIGHT)
 
         steps = tk.Frame(self.root, bg=self.BG)
         steps.pack(fill=tk.X, padx=24, pady=(6, 8))
@@ -1546,6 +1641,45 @@ class MultiRobloxApp:
     def _set_status(self, text: str, color: str, symbol: str = "◇") -> None:
         self.status_label.configure(text=text, fg=color)
         self.dot_label.configure(text=symbol, fg=color)
+
+    def _on_autostart_toggle(self) -> None:
+        wanted = bool(self.autostart_var.get())
+        try:
+            set_autostart(wanted)
+        except OSError as exc:
+            self.autostart_var.set(not wanted)
+            messagebox.showerror(
+                "Não foi possível alterar",
+                f"Não consegui mudar a inicialização com o Windows:\n{exc}",
+            )
+            return
+        if wanted:
+            messagebox.showinfo(
+                "Iniciar com o Windows",
+                "Pronto! Ao ligar o PC, o programa abre sozinho já com o modo "
+                "multi-instância ativado.\n\nPara desfazer, desmarque esta opção.",
+            )
+
+    def _on_close_all_roblox(self) -> None:
+        running = count_roblox_instances()
+        if running == 0:
+            messagebox.showinfo("Fechar Roblox", "Não há nenhuma janela do Roblox aberta.")
+            return
+        confirm = messagebox.askyesno(
+            "Fechar todos os Roblox",
+            f"Isso vai encerrar {running} janela(s) do Roblox à força.\n\n"
+            "O progresso não salvo nos jogos pode ser perdido. Continuar?",
+        )
+        if not confirm:
+            return
+        if close_all_roblox():
+            self._instance_count = 0
+        else:
+            messagebox.showwarning(
+                "Não foi possível fechar",
+                "Não consegui encerrar todas as janelas. Tente fechar pelo X de cada uma "
+                "ou pelo Gerenciador de Tarefas.",
+            )
 
     def _apply_active_ui(self) -> None:
         self._set_status("Multi-Instância: ATIVO", self.WHITE, "◆")
