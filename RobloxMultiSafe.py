@@ -43,7 +43,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.6.2"
 APP_CHANNEL = "BETA"
 
 IS_WINDOWS = sys.platform == "win32"
